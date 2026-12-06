@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LLM Fine-Tuning VRAM Calculator</title>
+<style>
+  :root {
+    --bg: #f5f7fb;
+    --panel: #ffffff;
+    --border: #d9dee8;
+    --text: #1a1d26;
+    --muted: #5f6678;
+    --accent: #3b5bdb;
+    --good: #2f9e6a;
+    --warn: #d9830a;
+    --bad: #d64545;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    padding: 24px;
+  }
+  h1 { font-size: 1.8rem; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin-bottom: 24px; font-size: 0.95rem; }
+  .wrap { display: grid; grid-template-columns: minmax(300px, 420px) 1fr; gap: 24px; max-width: 1100px; margin: 0 auto; }
+  @media (max-width: 800px) { .wrap { grid-template-columns: 1fr; } }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 20px; }
+  .panel h2 { font-size: 1rem; margin: 0 0 14px; color: var(--accent); text-transform: uppercase; letter-spacing: 0.05em; }
+  .section { margin-top: 20px; }
+  .field { margin-bottom: 14px; }
+  label { display: block; font-size: 0.85rem; color: var(--muted); margin-bottom: 6px; }
+  input[type="number"], select {
+    width: 100%;
+    padding: 9px 10px;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    font-size: 0.95rem;
+  }
+  input:focus, select:focus { outline: none; border-color: var(--accent); }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .checks { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 6px; }
+  .checks label { display: flex; align-items: center; gap: 6px; color: var(--text); margin: 0; cursor: pointer; }
+  .hint { font-size: 0.75rem; color: var(--muted); margin-top: 4px; }
+  .hidden { display: none !important; }
+  .big {
+    text-align: center;
+    padding: 24px;
+    border-radius: 12px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    margin-bottom: 16px;
+  }
+  .big .num { font-size: 2.6rem; font-weight: 700; }
+  .big .lbl { color: var(--muted); font-size: 0.9rem; }
+  .bar { height: 14px; border-radius: 7px; background: var(--bg); border: 1px solid var(--border); overflow: hidden; display: flex; margin: 16px 0 8px; }
+  .bar div { height: 100%; transition: width .3s; }
+  .legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 0.8rem; color: var(--muted); }
+  .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: middle; background: var(--c); }
+  table { width: 100%; border-collapse: collapse; font-size: 0.9rem; margin-top: 16px; }
+  td { padding: 9px 4px; border-bottom: 1px solid var(--border); }
+  td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+  tr.total td { font-weight: 700; border-bottom: none; padding-top: 12px; }
+  .fit { margin-top: 14px; padding: 12px 14px; border-radius: 8px; font-size: 0.9rem; border: 1px solid var(--border); }
+  .fit.good { border-color: var(--good); color: var(--good); }
+  .fit.warn { border-color: var(--warn); color: var(--warn); }
+  .fit.bad { border-color: var(--bad); color: var(--bad); }
+  .gpus { margin-top: 16px; }
+  .gpus h3 { font-size: 0.9rem; color: var(--muted); font-weight: 500; margin: 0 0 8px; }
+  .gpu { display: flex; justify-content: space-between; padding: 6px 0; font-size: 0.88rem; border-bottom: 1px solid var(--border); }
+  .gpu .ok { color: var(--good); } .gpu .no { color: var(--bad); }
+  .notes { margin-top: 16px; font-size: 1.0rem; color: var(--muted); line-height: 1.5; }
+</style>
+</head>
+<body>
+
+<header style="max-width:1100px;margin:0 auto 24px;text-align:center;">
+  <h1>LLM Fine-Tuning VRAM Calculator</h1>
+  <div class="sub">Estimate GPU memory for full fine-tuning or LoRA / QLoRA training.</div>
+</header>
+
+<div class="wrap">
+  <div class="panel">
+    <h2>Model</h2>
+    <div class="row">
+      <div class="field">
+        <label for="params">Model parameters (billions)</label>
+        <input type="number" id="params" value="7" min="0.01" step="0.1">
+      </div>
+      <div class="field">
+        <label for="layers">Transformer layers</label>
+        <input type="number" id="layers" value="32" min="1" step="1">
+      </div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label for="hidden">Hidden size</label>
+        <input type="number" id="hidden" value="4096" min="1" step="1">
+      </div>
+      <div class="field">
+        <label for="vocab">Vocab size</label>
+        <input type="number" id="vocab" value="32000" min="1" step="1">
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>Training Method</h2>
+      <div class="field">
+        <label for="method">Fine-tune type</label>
+        <select id="method">
+          <option value="lora" selected>LoRA / QLoRA (partial)</option>
+          <option value="full">Full fine-tune</option>
+        </select>
+      </div>
+      <div class="field" id="trainPctField">
+        <label for="trainPct">Trainable parameters (%)</label>
+        <input type="number" id="trainPct" value="1" min="0.01" max="100" step="0.01">
+        <div class="hint">LoRA typically trains 0.1% to 2% of parameters.</div>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>Precision</h2>
+      <div class="row">
+        <div class="field">
+          <label for="weightDtype">Base weight precision</label>
+          <select id="weightDtype">
+            <option value="bf16" selected>bf16 (2 bytes)</option>
+            <option value="fp16">fp16 (2 bytes)</option>
+            <option value="fp32">fp32 (4 bytes)</option>
+            <option value="int8">8-bit quantized (1 byte)</option>
+            <option value="int4">4-bit quantized (0.5 bytes)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="computeDtype">Compute / gradient dtype</label>
+          <select id="computeDtype">
+            <option value="bf16" selected>bf16</option>
+            <option value="fp16">fp16</option>
+            <option value="fp32">fp32</option>
+          </select>
+          <div class="hint">Full fine-tune gradients use this dtype. LoRA gradients are FP32.</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>Optimizer</h2>
+      <div class="row">
+        <div class="field">
+          <label for="optimizer">Optimizer</label>
+          <select id="optimizer">
+            <option value="adamw" selected>AdamW (fp32 states)</option>
+            <option value="adamw8">AdamW 8-bit</option>
+            <option value="sgd">SGD with momentum</option>
+            <option value="adafactor">Adafactor</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="masterWeights">Master weights (full FT only)</label>
+          <select id="masterWeights">
+            <option value="auto" selected>Auto (fp32 copy if mixed precision)</option>
+            <option value="yes">Always keep fp32 copy</option>
+            <option value="no">None</option>
+          </select>
+          <div class="hint">LoRA adapters are already FP32, so no extra copy is added.</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>Training Setup</h2>
+      <div class="row">
+        <div class="field">
+          <label for="batch">Micro-batch size</label>
+          <input type="number" id="batch" value="1" min="1" step="1">
+        </div>
+        <div class="field">
+          <label for="seq">Context length (tokens)</label>
+          <input type="number" id="seq" value="2048" min="1" step="1">
+        </div>
+      </div>
+      <div class="row">
+        <div class="field">
+          <label for="gradAccum">Gradient accumulation (info only)</label>
+          <input type="number" id="gradAccum" value="1" min="1" step="1">
+          <div class="hint">Does not change peak VRAM; shown for effective batch size.</div>
+        </div>
+        <div class="field">
+          <label for="loraRank">LoRA rank (info only)</label>
+          <input type="number" id="loraRank" value="16" min="1" step="1">
+          <div class="hint">Not used in the calculation; for reference when setting trainable %.</div>
+        </div>
+      </div>
+      <div class="field">
+        <label>Memory optimizations</label>
+        <div class="checks">
+          <label><input type="checkbox" id="gradCkpt" checked> Gradient checkpointing</label>
+          <label><input type="checkbox" id="flashAttn" checked> FlashAttention</label>
+          <label><input type="checkbox" id="offload"> CPU offload (optimizer)</label>
+        </div>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>Overhead &amp; Target GPU</h2>
+      <div class="row">
+        <div class="field">
+          <label for="overheadPct">Framework overhead (%)</label>
+          <input type="number" id="overheadPct" value="10" min="0" max="50" step="1">
+        </div>
+        <div class="field">
+          <label for="gpuVram">Target GPU VRAM (GB)</label>
+          <input type="number" id="gpuVram" value="24" min="1" step="1">
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>Result</h2>
+    <div class="big">
+      <div class="num" id="totalGb">–</div>
+      <div class="lbl">Estimated peak VRAM (GB)</div>
+    </div>
+
+    <div class="bar" id="bar"></div>
+    <div class="legend" id="legend"></div>
+    <table><tbody id="breakdown"></tbody></table>
+
+    <div class="fit" id="fitMsg"></div>
+
+    <div class="gpus">
+      <h3>Common GPUs: does this fit?</h3>
+      <div id="gpuList"></div>
+    </div>
+
+    <div class="notes" style="text-align: justify;">
+      <ul style="margin: 0; padding-left: 18px;">
+        <li>Weights = params × bytes per parameter. Quantized formats add about 3% for int8 and 5% for int4 to cover quantization constants.</li>
+        <li>LoRA: frozen base weights, FP32 adapter weights, FP32 gradients, and optimizer states for trainable parameters only.</li>
+        <li>Full fine-tune: trainable base weights, gradients in the compute dtype, and an optional FP32 master copy.</li>
+        <li>Activations use the transformer estimate of about 34 × s × b × h bytes per layer at 2-byte precision, plus an attention term when FlashAttention is off.</li>
+        <li>With gradient checkpointing, only layer inputs are kept, plus one layer's full activations.</li>
+        <li>Actual usage varies with framework, kernels, and allocator behavior. Keep a 10–20% margin.</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const $ = id => document.getElementById(id);
+  const GiB = 1024 ** 3;
+
+  const BYTES = { bf16: 2, fp16: 2, fp32: 4, int8: 1, int4: 0.5 };
+  const QUANT_OVERHEAD = { int8: 1.03, int4: 1.05 };
+  const OPT_BYTES = { adamw: 8, adamw8: 2, sgd: 4, adafactor: 0.5 };
+
+  const GPUS = [
+    ["RTX 3060 (12 GB)", 12], ["RTX 3090 / 4090 (24 GB)", 24],
+    ["RTX 6000 Ada (48 GB)", 48], ["A100 40 GB", 40], ["A100 80 GB", 80],
+    ["H100 80 GB", 80], ["H200 141 GB", 141]
+  ];
+
+  function calc() {
+    const P = parseFloat($("params").value) * 1e9;
+    const L = parseInt($("layers").value);
+    const H = parseInt($("hidden").value);
+    const V = parseInt($("vocab").value);
+    const B = parseInt($("batch").value);
+    const S = parseInt($("seq").value);
+    const method = $("method").value;
+    const isLora = method === "lora";
+    const trainFrac = isLora ? parseFloat($("trainPct").value) / 100 : 1;
+    const wq = $("weightDtype").value;
+    const cd = $("computeDtype").value;
+    const opt = $("optimizer").value;
+    const masterMode = $("masterWeights").value;
+    const gc = $("gradCkpt").checked;
+    const fa = $("flashAttn").checked;
+    const offload = $("offload").checked;
+    const overhead = parseFloat($("overheadPct").value) / 100;
+    const gpuVram = parseFloat($("gpuVram").value);
+
+    $("trainPctField").classList.toggle("hidden", !isLora);
+
+    if ([P, L, H, V, B, S, trainFrac, overhead].some(v => !isFinite(v) || v < 0)) {
+      $("totalGb").textContent = "–";
+      return;
+    }
+
+    const isQuant = wq === "int8" || wq === "int4";
+    const isMixed = (wq === "bf16" || wq === "fp16" || isQuant) && (cd === "bf16" || cd === "fp16");
+    const bytesCompute = BYTES[cd];
+
+    const T = P * trainFrac;
+
+    const baseWeights = P * BYTES[wq] * (QUANT_OVERHEAD[wq] || 1);
+    const adapterWeights = isLora ? T * 4 : 0;
+    const gradients = T * (isLora ? 4 : bytesCompute);
+    const optimizer = offload ? 0 : T * OPT_BYTES[opt];
+
+    let masterWeights = 0;
+    if (!isLora && (masterMode === "yes" || (masterMode === "auto" && isMixed))) {
+      masterWeights = T * 4;
+    }
+
+    const scale = bytesCompute / 2;
+    const heads = Math.max(1, H / 128);
+    const perLayerFull = S * B * H * 34 * scale + (fa ? 0 : 5 * heads * S * S * B * scale);
+    const activations = gc
+      ? L * S * B * H * bytesCompute + perLayerFull
+      : L * perLayerFull;
+
+    const logits = B * S * V * 4;
+
+    const parts = [
+      { name: "Base weights", val: baseWeights, color: "#6c8cff" },
+      { name: "Adapter weights (FP32)", val: adapterWeights, color: "#818cf8" },
+      { name: "Gradients", val: gradients, color: "#3ecf8e" },
+      { name: "Optimizer states", val: optimizer, color: "#f5a524" },
+      { name: "Master weights (fp32)", val: masterWeights, color: "#c084fc" },
+      { name: "Activations", val: activations, color: "#22d3ee" },
+      { name: "Logits", val: logits, color: "#f472b6" }
+    ];
+    const subtotal = parts.reduce((s, p) => s + p.val, 0);
+    const overheadBytes = subtotal * overhead;
+    parts.push({ name: "Overhead", val: overheadBytes, color: "#64748b" });
+
+    const total = subtotal + overheadBytes;
+    const totalGb = total / GiB;
+
+    $("totalGb").textContent = totalGb.toFixed(2);
+
+    const shown = parts.filter(p => p.val > 0);
+    const bar = $("bar");
+    const legend = $("legend");
+    bar.innerHTML = "";
+    legend.innerHTML = "";
+    shown.forEach(p => {
+      const d = document.createElement("div");
+      d.style.width = (p.val / total * 100) + "%";
+      d.style.background = p.color;
+      d.title = p.name;
+      bar.appendChild(d);
+      const s = document.createElement("span");
+      s.style.setProperty("--c", p.color);
+      s.textContent = p.name;
+      legend.appendChild(s);
+    });
+
+    const bd = $("breakdown");
+    bd.innerHTML = "";
+    shown.forEach(p => {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `<td>${p.name}</td><td>${(p.val / GiB).toFixed(2)} GB</td>`;
+      bd.appendChild(tr);
+    });
+    const tt = document.createElement("tr");
+    tt.className = "total";
+    tt.innerHTML = `<td>Total</td><td>${totalGb.toFixed(2)} GB</td>`;
+    bd.appendChild(tt);
+
+    const fit = $("fitMsg");
+    const ratio = totalGb / gpuVram;
+    let cls, msg;
+    if (ratio <= 0.85) {
+      cls = "good";
+      msg = `Fits in ${gpuVram} GB with headroom (${(ratio * 100).toFixed(0)}% used).`;
+    } else if (ratio <= 1.0) {
+      cls = "warn";
+      msg = `Tight fit on ${gpuVram} GB (${(ratio * 100).toFixed(0)}% used). Expect fragmentation issues.`;
+    } else {
+      cls = "bad";
+      msg = `Does not fit on ${gpuVram} GB (needs ~${totalGb.toFixed(1)} GB). Reduce batch or context, enable checkpointing, use quantization, or use LoRA.`;
+    }
+    fit.className = "fit " + cls;
+    fit.textContent = msg;
+
+    const gl = $("gpuList");
+    gl.innerHTML = "";
+    GPUS.forEach(([name, vram]) => {
+      const ok = totalGb <= vram * 0.9;
+      const d = document.createElement("div");
+      d.className = "gpu";
+      d.innerHTML = `<span>${name}</span><span class="${ok ? "ok" : "no"}">${ok ? "Fits" : "No"}</span>`;
+      gl.appendChild(d);
+    });
+  }
+
+  document.querySelectorAll("input, select").forEach(el => {
+    el.addEventListener("input", calc);
+    el.addEventListener("change", calc);
+  });
+  calc();
+})();
+</script>
+
+<div class="panel" style="max-width:1100px;margin:24px auto 0;">
+  <h2>Sources &amp; Credits</h2>
+  <div class="notes" style="font-size:1.0rem;line-height:1.7;">
+    <p><strong>Primary source:</strong> [Book title], by [Author]. Chapter 3, "The Fine-Tuner's Workshop." Used for the memory model (weights, gradients, optimizer states, activations), the LoRA and QLoRA examples, and Tables 3-1 to 3-5. <em>Confirm the title and author from your copy before sharing.</em></p>
+    <p><strong>Optimizer sizing:</strong> AdamW uses 8 bytes per trainable parameter (two FP32 moments), matching Table 3-1 in the chapter. The chapter's text states 4 bytes in one place, which conflicts with its table.</p>
+    <p><strong>Model values:</strong> Hugging Face model cards and config.json files, such as <code>google/gemma-3-270m</code>.</p>
+    <p><strong>Framework references:</strong> PyTorch documentation (AdamW, CUDA memory) and Hugging Face Transformers (<code>AutoConfig</code>, <code>AutoModelForCausalLM</code>).</p>
+    <p><strong>Disclaimer:</strong> Estimates only. Real usage varies with framework, kernels, and allocator behavior. Keep a 10–20% margin.</p>
+  </div>
+</div>
+
+</body>
+</html>
