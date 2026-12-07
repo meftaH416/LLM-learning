@@ -33,7 +33,7 @@
   .section { margin-top: 20px; }
   .field { margin-bottom: 14px; }
   label { display: block; font-size: 0.85rem; color: var(--muted); margin-bottom: 6px; }
-  input[type="number"], select {
+  input[type="number"], input[type="file"], select {
     width: 100%;
     padding: 9px 10px;
     background: var(--bg);
@@ -48,6 +48,10 @@
   .checks label { display: flex; align-items: center; gap: 6px; color: var(--text); margin: 0; cursor: pointer; }
   .hint { font-size: 0.75rem; color: var(--muted); margin-top: 4px; }
   .hidden { display: none !important; }
+  .upload { border: 1px dashed var(--border); border-radius: 8px; padding: 12px; background: var(--bg); }
+  .status { font-size: 0.8rem; margin-top: 8px; }
+  .status.ok { color: var(--good); }
+  .status.err { color: var(--bad); }
   .big {
     text-align: center;
     padding: 24px;
@@ -87,7 +91,27 @@
 <div class="wrap">
   <div class="panel">
     <h2>Model</h2>
-    <div class="row">
+     <div class="howto" style="font-size:0.85rem;color:var(--muted);line-height:1.6;margin-bottom:14px;">
+     <p style="margin:0 0 6px;"><strong style="color:var(--text);">What to do:</strong> Upload the <code>config.json</code> file of your model. The calculator fills in the layers, hidden size, and vocab size for you. Then check the parameter count and set the precision and training options yourself.</p>
+     <p style="margin:0;"><strong style="color:var(--text);">Where to find it:</strong></p>
+     <ol style="margin:4px 0 0;padding-left:18px;">
+    <li>Open the model page on Hugging Face, for example <code>google/gemma-3-270m</code>.</li>
+    <li>Click the <strong>Files and versions</strong> tab.</li>
+    <li>Click <code>config.json</code>, then click the download icon (or copy the raw file).</li>
+    <li>Save it to your computer and upload it here.</li>
+    </ol>
+    </div>
+
+    <div class="section" style="margin-top:0">
+      <div class="upload">
+        <label for="configFile">Upload Hugging Face config.json (optional)</label>
+        <input type="file" id="configFile" accept=".json,application/json">
+        <div class="hint">Reads layers, hidden size, and vocab size. Parameter count is estimated from the architecture.</div>
+        <div class="status" id="configStatus"></div>
+      </div>
+    </div>
+
+    <div class="row" style="margin-top:14px">
       <div class="field">
         <label for="params">Model parameters (billions)</label>
         <input type="number" id="params" value="7" min="0.01" step="0.1">
@@ -267,6 +291,71 @@
     ["RTX 6000 Ada (48 GB)", 48], ["A100 40 GB", 40], ["A100 80 GB", 80],
     ["H100 80 GB", 80], ["H200 141 GB", 141]
   ];
+
+  // ---- Config.json import ----
+  // Estimates total parameters from architecture when config has no count.
+  function estimateParamsB(cfg) {
+    const h = cfg.hidden_size;
+    const L = cfg.num_hidden_layers;
+    const V = cfg.vocab_size;
+    const inter = cfg.intermediate_size || 4 * h;
+    const kvHeads = cfg.num_key_value_heads || cfg.num_attention_heads || 1;
+    const heads = cfg.num_attention_heads || 1;
+    const headDim = cfg.head_dim || Math.floor(h / heads);
+    const kvDim = kvHeads * headDim;
+    const embed = V * h * (cfg.tie_word_embeddings === false ? 2 : 1);
+    const attn = h * (heads * headDim) + 2 * h * kvDim + (heads * headDim) * h;
+    const mlpMult = cfg.hidden_act && /silu|swiglu|gelu_pytorch/i.test(cfg.hidden_act) ? 3 : 2;
+    const mlp = mlpMult * h * inter;
+    return (embed + L * (attn + mlp)) / 1e9;
+  }
+
+  function applyConfig(cfg) {
+    const missing = ["num_hidden_layers", "hidden_size", "vocab_size"].filter(k => cfg[k] === undefined);
+    if (missing.length) {
+      throw new Error("Missing keys: " + missing.join(", "));
+    }
+    const inner = cfg.text_config || cfg; // multimodal models nest the text config
+    const h = inner.hidden_size;
+    const L = inner.num_hidden_layers;
+    const V = inner.vocab_size;
+    const paramsB = cfg.num_parameters
+      ? cfg.num_parameters / 1e9
+      : estimateParamsB(inner);
+
+    $("layers").value = L;
+    $("hidden").value = h;
+    $("vocab").value = V;
+    $("params").value = paramsB.toFixed(2);
+    if (inner.max_position_embeddings) {
+      $("seq").value = Math.min(inner.max_position_embeddings, 2048);
+    }
+    return paramsB;
+  }
+
+  $("configFile").addEventListener("change", e => {
+    const file = e.target.files[0];
+    const status = $("configStatus");
+    if (!file) { status.textContent = ""; return; }
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const cfg = JSON.parse(reader.result);
+        const paramsB = applyConfig(cfg);
+        status.className = "status ok";
+        status.textContent = `Loaded ${file.name}. Parameters estimated at ${paramsB.toFixed(2)}B; verify if you know the exact count.`;
+        calc();
+      } catch (err) {
+        status.className = "status err";
+        status.textContent = "Could not read config: " + err.message;
+      }
+    };
+    reader.onerror = () => {
+      status.className = "status err";
+      status.textContent = "Could not read the file.";
+    };
+    reader.readAsText(file);
+  });
 
   function calc() {
     const P = parseFloat($("params").value) * 1e9;
